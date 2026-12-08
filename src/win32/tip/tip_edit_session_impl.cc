@@ -418,12 +418,17 @@ HRESULT UpdatePrivateContext(TipTextService* text_service, ITfContext* context,
       text_service->GetThreadContext()->GetInputModeManager();
   const TipInputModeManager::NotifyActionSet action_set =
       input_mode_manager->OnReceiveCommand(
-          status.activated(), status.comeback_mode(), status.mode());
+          status.activated(), status.comeback_mode(), status.mode(), key_seq);
   if ((action_set & TipInputModeManager::kNotifySystemOpenClose) ==
       TipInputModeManager::kNotifySystemOpenClose) {
-    TipStatus::SetIMEOpen(text_service->GetThreadManager(),
-                          text_service->GetClientID(),
-                          input_mode_manager->GetEffectiveOpenClose());
+    // mozc-readable (version 6): tsf_open was already published by
+    // OnReceiveCommand; a failed write leaves the compartment as it was.
+    if (const HResult hr = TipStatus::SetIMEOpenWithResult(
+            text_service->GetThreadManager(), text_service->GetClientID(),
+            input_mode_manager->GetEffectiveOpenClose());
+        !hr.Succeeded()) {
+      TipStatePublisher::NoteSetOpenFailure(static_cast<uint32_t>(hr.hr()));
+    }
   }
 
   if ((action_set & TipInputModeManager::kNotifySystemConversionMode) ==

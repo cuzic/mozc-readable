@@ -34,12 +34,14 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "absl/types/span.h"
 #include "protocol/commands.pb.h"
 #include "win32/base/indicator_visibility_tracker.h"
 #include "win32/base/keyboard.h"
+#include "win32/tip/tip_state_publisher.h"
 
 namespace mozc {
 namespace win32 {
@@ -110,12 +112,18 @@ class TipInputModeManager : public TipInputModeManagerImpl {
   bool IsIndicatorVisible() const;
 
   void OnInitialize(bool system_open_close_mode, DWORD system_conversion_mode);
+  // `key_seq` (mozc-readable): the key whose server response this is, if known.
   NotifyActionSet OnReceiveCommand(bool mozc_open_close_mode,
                                    commands::CompositionMode mozc_logical_mode,
-                                   commands::CompositionMode mozc_visible_mode);
+                                   commands::CompositionMode mozc_visible_mode,
+                                   std::optional<uint32_t> key_seq = std::nullopt);
   Action OnSetFocus(bool system_open_close_mode, DWORD system_conversion_mode,
                     absl::Span<const InputScope> input_scopes);
-  Action OnChangeOpenClose(bool new_open_close_mode);
+  // `cause` (mozc-readable): what changed the compartment. kCompartment (an
+  // external change) becomes kTipUi while the TIP's own UI is writing it.
+  Action OnChangeOpenClose(
+      bool new_open_close_mode,
+      TipOpenCloseCause cause = TipOpenCloseCause::kCompartment);
   Action OnChangeConversionMode(DWORD new_conversion_mode);
   Action OnChangeInputScope(absl::Span<const InputScope> input_scopes);
 

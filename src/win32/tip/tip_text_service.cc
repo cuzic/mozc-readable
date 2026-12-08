@@ -956,6 +956,9 @@ class TipTextServiceImpl
     const bool open =
         thread_context_->GetInputModeManager()->GetEffectiveOpenClose();
     if (open) {
+      // mozc-readable (version 6): the compartment change this write causes is
+      // the TIP's own (kTipUi), not an external one.
+      const TipStatePublisher::ScopedTipUiOpenCloseWrite own_write;
       return TipStatus::SetIMEOpen(thread_mgr_.get(), client_id_, false)
                  ? S_OK
                  : E_FAIL;

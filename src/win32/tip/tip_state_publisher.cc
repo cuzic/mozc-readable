@@ -33,6 +33,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "base/win32/win_sandbox.h"
@@ -94,6 +95,13 @@ struct Snapshot {
   uint64_t first_key_tick_ms = 0;
   uint32_t key_eaten_count = 0;
   uint32_t key_passed_count = 0;
+  // Version 6: diagnostics-only (never part of SameState: they do not pulse).
+  uint64_t open_change_qpc[kTipOpenCloseCauseCount] = {};
+  uint32_t open_change_count[kTipOpenCloseCauseCount] = {};
+  uint32_t open_change_key_seq[kTipOpenCloseCauseCount] = {};
+  uint32_t open_change_last_open = 0;
+  uint32_t set_open_fail_count = 0;
+  uint32_t set_open_last_hresult = 0;
   // Not published: set by a foreground key sink focus, cleared by the next counted key-down.
   bool awaiting_first_key = false;
   // "Is there anything to write": every published field.
@@ -113,7 +121,19 @@ struct Snapshot {
            thread_focus_tick_ms == o.thread_focus_tick_ms &&
            first_key_tick_ms == o.first_key_tick_ms &&
            key_eaten_count == o.key_eaten_count &&
-           key_passed_count == o.key_passed_count;
+           key_passed_count == o.key_passed_count && SameOpenChanges(o);
+  }
+  bool SameOpenChanges(const Snapshot& o) const {
+    for (size_t i = 0; i < kTipOpenCloseCauseCount; ++i) {
+      if (open_change_qpc[i] != o.open_change_qpc[i] ||
+          open_change_count[i] != o.open_change_count[i] ||
+          open_change_key_seq[i] != o.open_change_key_seq[i]) {
+        return false;
+      }
+    }
+    return open_change_last_open == o.open_change_last_open &&
+           set_open_fail_count == o.set_open_fail_count &&
+           set_open_last_hresult == o.set_open_last_hresult;
   }
   // "Should the change event be pulsed": the state fields only. Changes of
   // preedit_utf16_len, preedit_cursor, key_seq and composition_key_seq alone
@@ -194,7 +214,7 @@ class ThreadSlot {
       s->diag_flags = pending_.diag_flags;
       s->update_context_id = pending_.update_context_id;
     }
-    if (size_ >= sizeof(TipSharedState)) {
+    if (size_ >= kTipSharedStateV5Size) {
       // Likewise a 112 byte (version 4) block is never touched beyond its end
       // (ADR-267 D9). All of version 5 (state + diagnostics) is one size: it was
       // never released at an intermediate size, so there is no partial-version-5
@@ -208,6 +228,17 @@ class ThreadSlot {
       s->first_key_tick_ms = pending_.first_key_tick_ms;
       s->key_eaten_count = pending_.key_eaten_count;
       s->key_passed_count = pending_.key_passed_count;
+    }
+    if (size_ >= sizeof(TipSharedState)) {
+      // Likewise a 160 byte (version 5) block is never touched beyond its end.
+      for (size_t i = 0; i < kTipOpenCloseCauseCount; ++i) {
+        s->open_change_qpc[i] = pending_.open_change_qpc[i];
+        s->open_change_count[i] = pending_.open_change_count[i];
+        s->open_change_key_seq[i] = pending_.open_change_key_seq[i];
+      }
+      s->open_change_last_open = pending_.open_change_last_open;
+      s->set_open_fail_count = pending_.set_open_fail_count;
+      s->set_open_last_hresult = pending_.set_open_last_hresult;
     }
     ::InterlockedIncrement(seq);  // even: stable (full barrier)
     last_ = pending_;
@@ -242,8 +273,12 @@ class ThreadSlot {
       // size before being consolidated into this single version 5, so there
       // is no such fallback size to try.) Write that version into it
       // (ADR-267 D9).
-      size_ = kTipSharedStateV4Size;
+      size_ = kTipSharedStateV5Size;
       view = ::MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, size_);
+      if (view == nullptr) {
+        size_ = kTipSharedStateV4Size;
+        view = ::MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, size_);
+      }
       if (view == nullptr) {
         size_ = kTipSharedStateV3Size;
         view = ::MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, size_);
@@ -266,6 +301,7 @@ class ThreadSlot {
     // labelled 2, an 80 byte block 3 and a 112 byte block 4, or a reader would
     // map more than there is.
     state_->version = size_ >= sizeof(TipSharedState) ? kTipSharedStateVersion
+                      : size_ >= kTipSharedStateV5Size ? 5
                       : size_ >= kTipSharedStateV4Size ? 4
                       : size_ >= kTipSharedStateV3Size ? 3
                                                        : 2;
@@ -278,7 +314,7 @@ class ThreadSlot {
 
   HANDLE mapping_ = nullptr;
   TipSharedState* state_ = nullptr;
-  size_t size_ = 0;  // mapped (and writable) size: 160, or 112 / 80 / 48 for an old block
+  size_t size_ = 0;  // mapped (and writable) size: 272, or 160 / 112 / 80 / 48 for an old block
   bool tried_ = false;
   bool published_ = false;
   Snapshot pending_;
@@ -502,6 +538,52 @@ void TipStatePublisher::SetServerReady(bool ready) {
   ThreadSlot& slot = CurrentSlot();
   slot.pending().server_ready = ready ? 1 : 0;
   if (slot.published() && slot.Flush().pulse) Pulse();
+}
+
+void TipStatePublisher::NoteOpenCloseChange(TipOpenCloseCause cause,
+                                            bool open,
+                                            std::optional<uint32_t> key_seq) {
+  const size_t i = static_cast<size_t>(cause);
+  if (i >= kTipOpenCloseCauseCount) return;
+  Snapshot& p = CurrentSlot().pending();
+  LARGE_INTEGER qpc = {};
+  ::QueryPerformanceCounter(&qpc);
+  p.open_change_qpc[i] = static_cast<uint64_t>(qpc.QuadPart);
+  ++p.open_change_count[i];
+  p.open_change_key_seq[i] = key_seq.value_or(p.key_seq);
+  if (open) {
+    p.open_change_last_open |= (1u << i);
+  } else {
+    p.open_change_last_open &= ~(1u << i);
+  }
+  // No Flush(): the Publish() of the changed state writes it.
+}
+
+void TipStatePublisher::NoteSetOpenFailure(uint32_t hresult) {
+  ThreadSlot& slot = CurrentSlot();
+  Snapshot& p = slot.pending();
+  ++p.set_open_fail_count;
+  p.set_open_last_hresult = hresult;
+  FlushDiagnostic(slot);
+}
+
+namespace {
+int& TipUiOpenCloseWriteDepth() {
+  thread_local int depth = 0;
+  return depth;
+}
+}  // namespace
+
+TipStatePublisher::ScopedTipUiOpenCloseWrite::ScopedTipUiOpenCloseWrite() {
+  ++TipUiOpenCloseWriteDepth();
+}
+
+TipStatePublisher::ScopedTipUiOpenCloseWrite::~ScopedTipUiOpenCloseWrite() {
+  --TipUiOpenCloseWriteDepth();
+}
+
+bool TipStatePublisher::InTipUiOpenCloseWrite() {
+  return TipUiOpenCloseWriteDepth() > 0;
 }
 
 void TipStatePublisher::SetInputStyle(bool prefer_kana_input,

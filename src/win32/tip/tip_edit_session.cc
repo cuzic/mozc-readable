@@ -177,10 +177,10 @@ class AsyncSetFocusEditSessionImpl final
 };
 
 bool OnUpdateOnOffModeAsync(TipTextService* text_service, ITfContext* context,
-                            bool open) {
+                            bool open, TipOpenCloseCause cause) {
   const auto action = text_service->GetThreadContext()
                           ->GetInputModeManager()
-                          ->OnChangeOpenClose(open);
+                          ->OnChangeOpenClose(open, cause);
   if (action == TipInputModeManager::kUpdateUI) {
     return OnLayoutChangedAsyncImpl(text_service, context);
   }
@@ -350,7 +350,8 @@ bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
     // Currently Mozc server will not turn on IME when |text_utf8| is empty but
     // people expect IME will be turned on even when the reconversion does
     // nothing.  b/4225148.
-    return OnUpdateOnOffModeAsync(text_service, context, true);
+    return OnUpdateOnOffModeAsync(text_service, context, true,
+                                  TipOpenCloseCause::kReconversion);
   }
 
   TipPrivateContext* private_context = text_service->GetPrivateContext(context);
@@ -733,7 +734,8 @@ bool TipEditSession::OnOpenCloseChangedAsync(TipTextService* text_service) {
   }
   return OnUpdateOnOffModeAsync(
       text_service, context.get(),
-      TipStatus::IsOpen(text_service->GetThreadManager()));
+      TipStatus::IsOpen(text_service->GetThreadManager()),
+      TipOpenCloseCause::kCompartment);
 }
 
 bool TipEditSession::OnRendererCallbackAsync(TipTextService* text_service,

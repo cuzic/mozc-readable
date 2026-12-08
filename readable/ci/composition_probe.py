@@ -44,13 +44,16 @@ k32.OpenEventW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
 k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
 
-FMT = "<10IQ16I2I4Q2I"  # TipSharedState version 5, 160 bytes (offsets 0..79 version 3, 80..111 version 4; 112..159 version
+FMT = "<10IQ16I2I4Q2I"  # TipSharedState version 5 part, the first 160 bytes (offsets 0..79 version 3, 80..111 version 4; 112..159 version
                         # 5, state-first: prefer_kana_input/toggle at 112..119, then diagnostics-only focus ticks and
                         # key results -- see readable/docs/shared-memory.md 6-4)
 NAMES = ("magic version seq eo em to tm tid pid active tick phase cat plen pcur key_seq sfm srv cks "
          "csc sub_ee sub_term revert sub_other esf flags ctx prefer_kana toggle_enabled "
          "ks_focus ks_blur thr_focus first_key eaten passed").split()
 assert struct.calcsize(FMT) == 160 and len(NAMES) == 35
+FMT6 = "<6Q12I4I"  # version 6, offsets 160..271: open_change_qpc[6] open_change_count[6] open_change_key_seq[6] last_open fail hr reserved
+assert struct.calcsize(FMT6) == 112
+OPEN_CAUSES = ("server", "compartment", "focus", "initialize", "tip_ui", "reconversion")
 V4_COUNTERS = ("csc", "sub_ee", "sub_term", "revert", "sub_other", "esf")
 
 class GUID(ctypes.Structure):
@@ -89,6 +92,7 @@ def tsf_keydown_only(vk):
 
 
 VK_F2, VK_KANJI, VK_SPACE, VK_RETURN, VK_BACK, VK_ESCAPE = 0xF2, 0x19, 0x20, 0x0D, 0x08, 0x1B
+VK_IME_ON, VK_IME_OFF = 0x16, 0x1A
 
 
 class WNDCLASSW(ctypes.Structure):
@@ -152,9 +156,17 @@ def read(tid):
         a = struct.unpack(FMT, ctypes.string_at(_view, 160))
         if a[2] % 2:
             continue
+        b = struct.unpack(FMT6, ctypes.string_at(_view + 160, 112)) if a[1] >= 6 else None
         if a[2] == struct.unpack("<I", ctypes.string_at(_view + 8, 4))[0]:
             d = dict(zip(NAMES, a))
             d["_v3"] = d["version"] >= 3
+            if b is not None:
+                d["oc_qpc"] = list(b[0:6])
+                d["oc_count"] = list(b[6:12])
+                d["oc_key_seq"] = list(b[12:18])
+                d["oc_last_open"] = b[18]
+                d["set_open_fail"] = b[19]
+                d["set_open_hr"] = b[20]
             return d
     return None
 
@@ -209,6 +221,20 @@ class Probe:
         return self.wait(lambda s: i32(s["cks"] - k_after) >= 0 and cond(s), timeout)
 
 
+def fmt_open(s):
+    if s is None or "oc_count" not in s:
+        return "open_changes=None"
+    return (f"open_count={dict(zip(OPEN_CAUSES, s['oc_count']))} last_open_bits={s['oc_last_open']:#x} "
+            f"open_key_seq={dict(zip(OPEN_CAUSES, s['oc_key_seq']))} set_open_fail={s['set_open_fail']} "
+            f"set_open_hr={s['set_open_hr']:#x}")
+
+
+def open_delta(a, b):
+    if a is None or b is None or "oc_count" not in a or "oc_count" not in b:
+        return {}
+    return {c: i32(y - x) for c, x, y in zip(OPEN_CAUSES, a["oc_count"], b["oc_count"]) if y != x}
+
+
 def result(kind, name, ok, detail=""):
     print(f"probe: {kind} {name} ok={bool(ok)} {detail}", flush=True)
 
@@ -250,7 +276,7 @@ def main():
 
     s = p.st()
     print(f"probe: info initial {fmt(s)}", flush=True)
-    result("HARD", "block is version 5 (160 bytes) from this thread", s is not None and s["version"] == 5, fmt(s))
+    result("HARD", "block is version 6 (272 bytes) from this thread", s is not None and s["version"] == 6, fmt(s))
     if s is not None:
         print(f"probe: info version 5 input style: prefer_kana={s['prefer_kana']} toggle_enabled={s['toggle_enabled']}", flush=True)
         print(f"probe: info version 5 key results: eaten={s['eaten']} passed={s['passed']} key_seq={s['key_seq']}", flush=True)
@@ -274,6 +300,7 @@ def main():
         if on_ok:
             break
     result("HARD", "IME turned on (open=1)", on_ok, fmt(s))
+    print(f"probe: info version 6 open changes after the IME-on: {fmt_open(s)}", flush=True)
     result("HARD", "active=1 while the TIP is live", s and s["active"] == 1, fmt(s))
     result("SOFT", "server_ready is 1 after the server answered a key", s and s["srv"] == 1, f"srv={s['srv'] if s else None}")
     if not on_ok:
@@ -438,9 +465,42 @@ def main():
     pump(1.0)
     print(f"probe: info back in the plain EDIT: sfm={p.st()['sfm']}", flush=True)
 
-    # ---- key_seq while the IME is closed: the key is counted although the TIP does not eat it.
+    # ---- version 6: the open/close changes are counted by path. F2 (on) and Kanji (off) go through the Mozc server
+    # (path 0): each changes tsf_open once, so open_change_count[0] moves by exactly 1 and the last direction follows.
+    s_on = p.wait(lambda s: s["eo"] == 1, 8)
+    c0 = s_on["oc_count"][0] if s_on and "oc_count" in s_on else None
     s, d = p.press(VK_KANJI)  # toggle off (the MS-IME keymap: Kanji = on/off)
     s = p.wait(lambda s: s["eo"] == 0, 8)
+    pump(0.2)
+    s = p.st()
+    ok6 = (c0 is not None and s is not None and "oc_count" in s and i32(s["oc_count"][0] - c0) == 1
+           and (s["oc_last_open"] & 1) == 0 and s["oc_qpc"][0] != 0)
+    result("HARD", "version 6: the Kanji key closing the IME is one change by the Mozc server path (count +1, last=close)",
+           ok6, fmt_open(s))
+    result("SOFT", "version 6: the server path recorded the key_seq of the Kanji key",
+           s is not None and "oc_key_seq" in s and s["oc_key_seq"][0] == s["key_seq"], fmt_open(s))
+    result("HARD", "version 6: no compartment write failed", s is not None and s.get("set_open_fail", 1) == 0, fmt_open(s))
+    # Observation (BUG-247 shape): VK_IME_ON, start a composition, then VK_IME_OFF. Which path closed it, if any?
+    p.press(VK_IME_ON)
+    p.wait(lambda s: s["eo"] == 1, 8)
+    k0 = p.st()["key_seq"]
+    p.press(0x4B)  # K: a composition
+    p.settle(k0 + 1, lambda s: s["phase"] == 1, 5)
+    before = p.st()
+    p.press(VK_IME_OFF)
+    after = p.wait(lambda s: s["eo"] == 0, 3)
+    pump(0.3)
+    after = p.st()
+    print(f"probe: info VK_IME_OFF during a composition: closed={after['to'] == 0 if after else None} "
+          f"phase_after={after['phase'] if after else None} "
+          f"open_change_delta={open_delta(before, after)} key_seq_delta={i32(after['key_seq'] - before['key_seq']) if after else None} "
+          f"submit_terminated_delta={i32(after['sub_term'] - before['sub_term']) if after else None} {fmt_open(after)}", flush=True)
+    result("SOFT", "version 6: VK_IME_OFF during a composition closes the IME through one path",
+           after is not None and after["to"] == 0 and sum(open_delta(before, after).values()) == 1, open_delta(before, after))
+    # The rest expects the IME closed (it was by Kanji above); make it so whatever VK_IME_OFF did.
+    if after is None or after["eo"] != 0:
+        p.press(VK_KANJI)
+        p.wait(lambda s: s["eo"] == 0, 8)
     print(f"probe: info IME off by Kanji key: delta={d} {fmt(s)}", flush=True)
     s, d = p.press(0x58)  # X typed while closed
     result("HARD", "key_seq advances for a key typed while the IME is closed", d == 1, f"delta={d} {fmt(s)}")

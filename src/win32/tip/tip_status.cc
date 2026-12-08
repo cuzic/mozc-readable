@@ -109,15 +109,19 @@ bool TipStatus::GetInputModeConversion(ITfThreadMgr* thread_mgr,
   return true;
 }
 
-bool TipStatus::SetIMEOpen(ITfThreadMgr* thread_mgr, TfClientId client_id,
-                           bool open) {
+HResult TipStatus::SetIMEOpenWithResult(ITfThreadMgr* thread_mgr,
+                                        TfClientId client_id, bool open) {
   wil::unique_variant var;
   var.vt = VT_I4;
   var.lVal = open ? TRUE : FALSE;
   return TipCompartmentUtil::Set(thread_mgr,
                                  GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, client_id,
-                                 std::move(var))
-      .Succeeded();
+                                 std::move(var));
+}
+
+bool TipStatus::SetIMEOpen(ITfThreadMgr* thread_mgr, TfClientId client_id,
+                           bool open) {
+  return SetIMEOpenWithResult(thread_mgr, client_id, open).Succeeded();
 }
 
 bool TipStatus::SetInputModeConversion(ITfThreadMgr* thread_mgr,

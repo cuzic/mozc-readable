@@ -45,13 +45,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace mozc {
 namespace win32 {
 namespace tsf {
 
 inline constexpr uint32_t kTipSharedStateMagic = 0x5A52444D;  // 'MDRZ'
-inline constexpr uint32_t kTipSharedStateVersion = 5;
+inline constexpr uint32_t kTipSharedStateVersion = 6;
 // Size of the version 2 layout. A block of this size left by an older DLL is
 // still written (version 2, first 48 bytes only).
 inline constexpr size_t kTipSharedStateV2Size = 48;
@@ -63,6 +64,22 @@ inline constexpr size_t kTipSharedStateV3Size = 80;
 // latest actually-released build (v3.35.6354-readable.1) -- offsets 0..111 are
 // frozen and must never be reordered or reused.
 inline constexpr size_t kTipSharedStateV4Size = 112;
+// Size of the version 5 layout. A block of this size left by an older DLL is
+// still written (version 5, first 160 bytes only).
+inline constexpr size_t kTipSharedStateV5Size = 160;
+
+// Version 6: what changed `tsf_open` (the open/close state visible to TSF),
+// one slot per path. Counted only when the TSF open/close state actually
+// changed, never per call (awase ADR-298 stage 0).
+enum class TipOpenCloseCause : uint32_t {
+  kServer = 0,        // a Mozc server response (TipInputModeManager::OnReceiveCommand)
+  kCompartment = 1,   // an external compartment change (OnChangeOpenClose): OS, ctfmon, the app, another TIP
+  kFocus = 2,         // re-read on focus (OnSetFocus)
+  kInitialize = 3,    // activation (OnInitialize)
+  kTipUi = 4,         // the TIP's own UI wrote the compartment (language bar OnItemClick)
+  kReconversion = 5,  // reconversion with an empty selection turns the IME on
+};
+inline constexpr size_t kTipOpenCloseCauseCount = 6;
 
 // Layout is part of the external interface. Append only, bump the version on
 // incompatible changes. All fields are little-endian 32/64-bit integers.
@@ -97,6 +114,18 @@ inline constexpr size_t kTipSharedStateV4Size = 112;
 //   when they change, never pulsed.
 // - `key_eaten_count`/`key_passed_count` (offsets 152..159, diagnostics-only,
 //   never pulsed): key-downs the key sink ate vs. passed to the app.
+//
+// Version 6 (offsets 160..271, 112 bytes appended; offsets 0..159 unchanged):
+// diagnostics-only, written together with the state they explain (never pulsed
+// on their own; a change of `tsf_open` itself pulses as before):
+// - `open_change_qpc[i]` (160..207): QueryPerformanceCounter() of the last
+//   change of `tsf_open` by path i (TipOpenCloseCause), 0 = never.
+// - `open_change_count[i]` (208..231): how many times path i changed `tsf_open`.
+// - `open_change_key_seq[i]` (232..255): key_seq of the key that produced the
+//   last change by path i (for kServer: the key whose server response it was).
+// - `open_change_last_open` (256): bit i = the last change by path i opened.
+// - `set_open_fail_count` (260), `set_open_last_hresult` (264): failures of
+//   writing the open/close compartment after a server response changed it.
 // See readable/docs/shared-memory.md for the meaning of each field.
 struct TipSharedState {
   uint32_t magic;           // kTipSharedStateMagic
@@ -137,8 +166,26 @@ struct TipSharedState {
   uint64_t first_key_tick_ms;        // the first key-down counted after key_sink_focus_tick_ms (0 until one arrives)
   uint32_t key_eaten_count;          // key-downs counted in key_seq that the key sink ate (eaten = TRUE)
   uint32_t key_passed_count;         // key-downs counted in key_seq that the key sink did not eat (passed to the app)
+  // ---- version 6 (diagnostics-only, see the comment above) ----
+  uint64_t open_change_qpc[kTipOpenCloseCauseCount];      // QueryPerformanceCounter() of the last change by path i
+  uint32_t open_change_count[kTipOpenCloseCauseCount];    // changes of tsf_open by path i
+  uint32_t open_change_key_seq[kTipOpenCloseCauseCount];  // key_seq of the key behind the last change by path i
+  uint32_t open_change_last_open;  // bit i: the last change by path i opened
+  uint32_t set_open_fail_count;    // writing the open/close compartment after a server response failed
+  uint32_t set_open_last_hresult;  // HRESULT of the last such failure
+  uint32_t reserved_v6;            // 0
 };
-static_assert(sizeof(TipSharedState) == 160, "TipSharedState layout changed");
+static_assert(sizeof(TipSharedState) == 272, "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, open_change_qpc) == kTipSharedStateV5Size,
+              "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, open_change_count) == 208,
+              "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, open_change_key_seq) == 232,
+              "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, open_change_last_open) == 256,
+              "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, set_open_last_hresult) == 264,
+              "TipSharedState layout changed");
 static_assert(offsetof(TipSharedState, prefer_kana_input) == kTipSharedStateV4Size,
               "TipSharedState layout changed");
 static_assert(offsetof(TipSharedState, key_sink_focus_tick_ms) == 120,
@@ -265,6 +312,31 @@ class TipStatePublisher {
   // handler flips prefer_kana_input (win32/base/keyevent_handler.cc). Written
   // when either value changes; pulses the change event.
   static void SetInputStyle(bool prefer_kana_input, bool toggle_enabled);
+
+  // Version 6: `tsf_open` changed to `open` by `cause`. Call it only when the
+  // TSF open/close state actually changed. `key_seq` is the key behind the
+  // change when it is known (a server response); otherwise the current key_seq
+  // is used. Does not write by itself: the Publish() that follows (the state
+  // change) writes it together with `tsf_open`.
+  static void NoteOpenCloseChange(TipOpenCloseCause cause, bool open,
+                                  std::optional<uint32_t> key_seq);
+  // Version 6: writing the open/close compartment after a server response
+  // failed with `hresult`.
+  static void NoteSetOpenFailure(uint32_t hresult);
+
+  // Version 6: while one of these is alive on a thread, a compartment change
+  // seen by OnChangeOpenClose is the TIP's own UI writing it (kTipUi), not an
+  // external one. Assumes the compartment sink is called synchronously from
+  // the write.
+  class ScopedTipUiOpenCloseWrite {
+   public:
+    ScopedTipUiOpenCloseWrite();
+    ~ScopedTipUiOpenCloseWrite();
+    ScopedTipUiOpenCloseWrite(const ScopedTipUiOpenCloseWrite&) = delete;
+    ScopedTipUiOpenCloseWrite& operator=(const ScopedTipUiOpenCloseWrite&) =
+        delete;
+  };
+  static bool InTipUiOpenCloseWrite();
 };
 
 }  // namespace tsf

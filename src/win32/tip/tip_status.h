@@ -33,6 +33,8 @@
 #include <msctf.h>
 #include <windef.h>
 
+#include "base/win32/hresult.h"
+
 namespace mozc {
 namespace win32 {
 namespace tsf {
@@ -59,6 +61,9 @@ class TipStatus {
                                      TfClientId client_id, DWORD* mode);
 
   // Returns true if TSF keyboard open/closed mode is updated.
+  // mozc-readable: the same as SetIMEOpen, returning the HRESULT of the write.
+  static HResult SetIMEOpenWithResult(ITfThreadMgr* thread_mgr,
+                                      TfClientId client_id, bool open);
   static bool SetIMEOpen(ITfThreadMgr* thread_mgr, TfClientId client_id,
                          bool open);
 

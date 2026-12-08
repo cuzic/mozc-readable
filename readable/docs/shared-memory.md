@@ -3,7 +3,7 @@
 [mozc-readable](https://github.com/cuzic/mozc-readable) の TIP(Mozc の TSF 入力方式)が書き出す、IME の開閉・入力モードの共有メモリの仕様です。awase を含め、外部のプロセスが「いまの IME の状態」を読むための取り決めです。方針と経緯は [ADR-265](https://github.com/cuzic/awase/blob/develop/docs/adr/265-mozc-readable-integration.md)(awase リポジトリ) を参照してください。
 
 - 本書の「ADR-nnn」は、awase リポジトリの `docs/adr/` の文書を指します。
-- **版**: **version 5**(160 バイト。フォーカス時刻・キーの食べた/素通り数・入力方式の3グループを、状態を先・診断専用を後にまとめて追加。6-4)。version 4(112 バイト。診断用のカウンタなどを追加。6-3)は実際にリリースされた最後の版です(GitHub Release `v3.35.6354-readable.1`)。version 3(80 バイト。組成の状態。ADR-267)は `readable` に入っています(a0c5074c、PR #4)。version 2 は `aa228f6`。version 2 の動作は CI で確認済みです(通常の窓・Chrome・Notepad・AppContainer の窓から別プロセスが読めること。IME を切り替えたあとの `active=0` も実測済み。5-1)。version 4・version 5 の項目は**実機での実測がまだありません**。version 1(`reserved` のまま、`magic` が先に書かれる)の読み方は、古いビルド向けに 6 章に残します。**注記(2026-11-04)**: version 5 は、同日まで短期間だけ別々の未リリース版(5/6/7)として `readable` に存在した内容を、最初のリリース前に1つへ統合したものです。どのリリースにも version 5/6/7 が単独で出たことは無いため、旧3版の並びを保存する義務はなく、7章の変更履歴も統合後の形にまとめ直してあります。
+- **版**: **version 6**(272 バイト。開閉〈`tsf_open`〉を変えた経路ごとの回数・最後の時刻〈`QueryPerformanceCounter`〉・打鍵の通番と、Mozc の応答の後の compartment への書き込みの失敗を追加。6-5。awase の ADR-298 段階 0)。その前の **version 5**(160 バイト。フォーカス時刻・キーの食べた/素通り数・入力方式の3グループを、状態を先・診断専用を後にまとめて追加。6-4)。version 4(112 バイト。診断用のカウンタなどを追加。6-3)は実際にリリースされた最後の版です(GitHub Release `v3.35.6354-readable.1`)。version 3(80 バイト。組成の状態。ADR-267)は `readable` に入っています(a0c5074c、PR #4)。version 2 は `aa228f6`。version 2 の動作は CI で確認済みです(通常の窓・Chrome・Notepad・AppContainer の窓から別プロセスが読めること。IME を切り替えたあとの `active=0` も実測済み。5-1)。version 4・version 5 の項目は**実機での実測がまだありません**。version 1(`reserved` のまま、`magic` が先に書かれる)の読み方は、古いビルド向けに 6 章に残します。**注記(2026-11-04)**: version 5 は、同日まで短期間だけ別々の未リリース版(5/6/7)として `readable` に存在した内容を、最初のリリース前に1つへ統合したものです。どのリリースにも version 5/6/7 が単独で出たことは無いため、旧3版の並びを保存する義務はなく、7章の変更履歴も統合後の形にまとめ直してあります。
 - 出典: mozc-readable の `src/win32/tip/tip_state_publisher.{h,cc}`(`readable` ブランチ)。食い違いがあれば実装が正です。
 - 効く IME は mozc-readable だけです(公式の Mozc・Google 日本語入力・Microsoft IME には書き出し側が無い)。
 
@@ -71,7 +71,7 @@ ZMK など Raw HID の仕組みが標準で無いファームについては、�
 - マッピングの DACL は、LocalSystem・Administrators・現在のユーザーに全権、`ALL APPLICATION PACKAGES` に読み取りです(`WinSandbox::kSharableFileForRead`)。
 - **AppContainer 内のプロセス(UWP など)が作る `Local\` は、`\Sessions\<n>\AppContainerNamedObjects\<AppContainer SID>\` に振り分けられます**。そのため、`OpenFileMappingW("Local\\mozc-readable-ime-<TID>")` では届きません。**`NtOpenSection` で、その名前空間の完全なパスを指定すれば外から読めます**(CI で実測済み。4-4 章)。通知イベント(`...-changed`)も同じ名前空間に振り分けられる見込みですが、未確認です。
 
-## 2. `TipSharedState`(version 5、160 バイト)
+## 2. `TipSharedState`(version 6、272 バイト)
 
 リトルエンディアン。構造体の配置は外部インターフェースの一部で、**追記のみ・互換を壊すときは `version` を上げる**取り決めです。
 
@@ -112,10 +112,29 @@ ZMK など Raw HID の仕組みが標準で無いファームについては、�
 | 144 | u64 | `first_key_tick_ms` | `key_sink_focus_tick_ms` を更新したあと、TIP が**最初に数えたキーダウン**(`key_seq` が増えた)の時刻。0=フォーカスの後まだキーが来ていない。キーシンクが前景になるたびに 0 へ戻る |
 | 152 | u32 | `key_eaten_count` | `key_seq` が増えたキーダウンのうち、キーシンクが**食べた**(`eaten = TRUE`)数。単調増加でラップ。結果は `OnTestKeyDown` が返したもの(`OnTestKeyDown` を飛ばすホストは `OnKeyDown` のもの)。Windows Terminal 等の「先頭だけ素通り」を、素通りした数で調べるための診断用 |
 | 156 | u32 | `key_passed_count` | `key_seq` が増えたキーダウンのうち、キーシンクが**食べなかった**(アプリへ素通りさせた)数。`key_eaten_count + key_passed_count` は、TIP が読み込まれてからの `key_seq` の増分に等しい(`OnTestKeyDown` の食べた結果と `OnKeyDown` の最終結果が食い違う稀な場合を除く) |
+| 160 | u64×6 | `open_change_qpc[i]` | 経路 i(下の表)が `tsf_open` を最後に変えた時の `QueryPerformanceCounter()`。0=まだ無い。Windows 10 以降の QPC はシステム全体で一貫するので、別プロセスの `QueryPerformanceCounter()` と比べられる(周波数は `QueryPerformanceFrequency()` で読み手が取る) |
+| 208 | u32×6 | `open_change_count[i]` | 経路 i が `tsf_open` を**実際に変えた**回数(単調増加、ラップする)。呼ばれた回数ではない |
+| 232 | u32×6 | `open_change_key_seq[i]` | 経路 i の最後の変化を生んだ打鍵の `key_seq`。経路 0(Mozc の応答)ではその応答を生んだ打鍵の番号(非同期の編集セッションでも、後の打鍵の番号にならない)。ほかの経路では変化の時点の `key_seq` |
+| 256 | u32 | `open_change_last_open` | bit i = 経路 i の最後の変化が開(1)か閉(0)か |
+| 260 | u32 | `set_open_fail_count` | 経路 0 で `tsf_open` を変えた後の、開閉の compartment への書き込み(`TipStatus::SetIMEOpen`)が失敗した回数。共有メモリの `tsf_open` は書き込みの前に出るので、失敗すると compartment と食い違う(次のフォーカスで経路 2 が compartment の値に戻す) |
+| 264 | u32 | `set_open_last_hresult` | その最後の失敗の HRESULT |
+| 268 | u32 | `reserved_v6` | 0 |
 
-- 全体は 160 バイト(`update_tick_ms`〈u64〉がオフセット 40 で 8 の倍数、version 3 の追記の u32×8 が 48〜79、version 4 の追記の u32×8 が 80〜111、version 5 の追記が 112〜159。暗黙の詰め物なし——version 5 内は u32×2(112〜119)→u64×4(120〜151)→u32×2(152〜159)の順で、どのブロックもそのまま 8 の倍数のオフセットに揃う)。今後の追記は 160 から始め、u64 は 8 の倍数のオフセットに置く。参考: Python は `struct.Struct("<10IQ16I2I4Q2I")`(= 160、version 4 だけなら `<10IQ16I` = 112、version 3 だけなら `<10IQ8I` = 80)。
+経路(`open_change_*` の添字 i、`TipOpenCloseCause`):
+
+| i | 経路 | 入口 |
+| --- | --- | --- |
+| 0 | Mozc の応答 | `TipInputModeManager::OnReceiveCommand`(VK_IME_OFF・漢字キーなどを Mozc が処理した結果) |
+| 1 | compartment の外からの変更 | `OnChangeOpenClose`(OS・ctfmon・アプリ・他の TIP が開閉の compartment を書いた) |
+| 2 | フォーカス時の読み直し | `OnSetFocus` |
+| 3 | 有効化 | `OnInitialize`(`ActivateEx`) |
+| 4 | TIP 自身の UI | 言語バーの項目のクリックが compartment を書いた(書く間スレッドに印を立て、経路 1 から外す。compartment の通知が書き込みと同期で来る前提) |
+| 5 | 再変換 | 選択が空の再変換が IME を開いた |
+
+- 全体は 272 バイト。version 6 の追記(160〜271)は u64×6 を先に置き、その後に u32。以下は version 5 までの 160 バイトの説明(`update_tick_ms`〈u64〉がオフセット 40 で 8 の倍数、version 3 の追記の u32×8 が 48〜79、version 4 の追記の u32×8 が 80〜111、version 5 の追記が 112〜159。暗黙の詰め物なし——version 5 内は u32×2(112〜119)→u64×4(120〜151)→u32×2(152〜159)の順で、どのブロックもそのまま 8 の倍数のオフセットに揃う)。version 6 は `struct.Struct("<10IQ16I2I4Q2I6Q12I4I")`(= 272)。今後の追記は 272 から始め、u64 は 8 の倍数のオフセットに置く。参考: Python は `struct.Struct("<10IQ16I2I4Q2I")`(= 160、version 4 だけなら `<10IQ16I` = 112、version 3 だけなら `<10IQ8I` = 80)。
 - **version 5 のうち `prefer_kana_input`・`use_romaji_key_to_toggle_input_style`(オフセット 112〜119)は状態です**(診断用カウンタではない)。`effective_mode` などと同様に、**変化したら通知イベントを pulse します**(同じ version 5 の他の項目や version 4 の項目と違い、打鍵のたびには書かれない——`prefer_kana_input` が実際に反転したときだけ書く)。`active == 0` のときは無視してください。**段階1(ADR-287, awase)はこの項目を観測専用として使い、belief/actuation の判断には混ぜません**——OSのロックビット(`GetKeyState(VK_KANA)`)との食い違い・遅延を実機で集めるためです。
 - **version 5 のうちフォーカス時刻(オフセット 120〜151)とキーの食べた/素通り数(オフセット 152〜159)は診断用**です。時刻はすべて `GetTickCount64()`、カウンタは単調増加でラップし、**変化したときだけ書き、通知イベントは pulse しません**。`active == 0` のときは無視し、`Deactivate` でもカウンタは 0 に戻しません。読み手は、自分が打鍵を送った時刻と並べて「その打鍵が、TIP がキーを受け取る側になる前だったか」(フォーカス時刻)、自分の打鍵の前後で差を取り `Δkey_seq == Δeaten + Δpassed` のうち何打鍵が食べられ何打鍵が素通りしたか(キー数)を調べます。
+- **version 6 の項目(オフセット 160〜271)は診断用**です。`tsf_open` の変化と同じ書き込みで書かれます(`tsf_open` の変化が pulse するので、項目そのものは pulse しません。書き込みの失敗の数だけは単独で書き、pulse しない)。読み手は、自分が IME のキーを送る前後で経路ごとの回数の差を取り、「誰が開閉を変えたか」「閉じてすぐ開き直されたか」(2 回の読みの間に 2 回変わっても回数で分かる。時刻は経路ごとに最後の 1 回だけ)を調べます。`active == 0` のときは無視し、`Deactivate` でも 0 に戻しません。
 - **version 4 の項目(オフセット 80〜111)は診断用**です(「ひらがなにはなるが変換候補にならない」型の症状を調べるため。Windows Terminal で観測)。カウンタはすべて単調増加でラップし、**変化したときだけ書き、通知イベントは pulse しません**。`active == 0` のときは他の項目と同じく無視し、`Deactivate` でもカウンタは 0 に戻しません(スレッドの通算)。読み手は差を取って使います。
 - 48 バイトまでの意味は version 2 と同じです。
 
@@ -151,14 +170,14 @@ ZMK など Raw HID の仕組みが標準で無いファームについては、�
 ### 3-1. 書く判定と pulse する判定は別
 
 - **書くかどうか**は、公開する全項目(`key_seq` を含む)の比較です。どれかが変わったときだけ書き、変化が無ければ `seq` も進めません(フォーカス移動やクリックのたびに呼ばれるが、ほとんどは無変更のため)。
-- **通知イベントを pulse するかどうか**は、状態の項目(`active`・`effective_*`・`tsf_*`・`phase`・`candidate_category`・`scope_forced_mode`・`server_ready`・version 5 の `prefer_kana_input`・`use_romaji_key_to_toggle_input_style`)の変化だけです。`preedit_utf16_len`・`preedit_cursor`・`key_seq`・`composition_key_seq` と、version 4 の項目(80〜111)・version 5 のフォーカス時刻とキー数(120〜159)だけが変わったときは書きますが pulse しません(打鍵のたびに起こされるのを避けるため)。これらは、状態の変化で起きたときに読み直すか、自分の打鍵の後に読んでください。最初の書き込みは常に pulse します。
+- **通知イベントを pulse するかどうか**は、状態の項目(`active`・`effective_*`・`tsf_*`・`phase`・`candidate_category`・`scope_forced_mode`・`server_ready`・version 5 の `prefer_kana_input`・`use_romaji_key_to_toggle_input_style`)の変化だけです。`preedit_utf16_len`・`preedit_cursor`・`key_seq`・`composition_key_seq` と、version 4 の項目(80〜111)・version 5 のフォーカス時刻とキー数(120〜159)・version 6 の項目(160〜271)だけが変わったときは書きますが pulse しません(打鍵のたびに起こされるのを避けるため)。これらは、状態の変化で起きたときに読み直すか、自分の打鍵の後に読んでください。最初の書き込みは常に pulse します。
 - したがって **`update_tick_ms` は「最後に書いた時刻」であり、生存の印ではありません**。
 - 書き込みの手順: `seq` を +1(奇数)→ 項目と `update_tick_ms` を書く → `seq` を +1(偶数)。どちらの +1 も全バリア(`InterlockedIncrement`)。
 - 組成の項目(`phase`・`candidate_category`・`preedit_*`・`composition_key_seq`)は、TIP が UI を更新する地点(`TipUiHandler::Update`、編集セッションの末尾)で書きます。`key_seq` は打鍵の入口で、`scope_forced_mode` は入力モードの更新(フォーカス移動・入力スコープの変化)で書きます。
 
 ### 3-2. 旧サイズの共有メモリが残っているとき
 
-長寿命のプロセスは旧 DLL のまま 48・80・112 バイトのセクションを作り続けるので、新旧が同時に存在します。同名のセクションが旧サイズで残っていて 160 バイトで map できないとき、書き出し側はまず 112 バイトで map し直して **`version = 4` として最初の 112 バイトだけ**を書き、112 バイトでも map できなければ 80 バイトで map し直して **`version = 3` として最初の 80 バイトだけ**を書き、80 バイトでも map できなければ **`version = 2` として最初の 48 バイトだけ**を書きます(どちらもそれ以降には触れない)。version 4 の項目(または version 3 の項目)は出しません。(version 5 は 144 バイト・152 バイトという中間サイズで出たことが無いので、そのサイズへのフォールバックは存在しません。)
+長寿命のプロセスは旧 DLL のまま 48・80・112・160 バイトのセクションを作り続けるので、新旧が同時に存在します。同名のセクションが旧サイズで残っていて 272 バイトで map できないとき、書き出し側はまず 160 バイトで map し直して **`version = 5` として最初の 160 バイトだけ**を書き、160 バイトでも map できなければ 112 バイトで map し直して **`version = 4` として最初の 112 バイトだけ**を書き、112 バイトでも map できなければ 80 バイトで map し直して **`version = 3` として最初の 80 バイトだけ**を書き、80 バイトでも map できなければ **`version = 2` として最初の 48 バイトだけ**を書きます(どちらもそれ以降には触れない)。version 4 の項目(または version 3 の項目)は出しません。(version 5 は 144 バイト・152 バイトという中間サイズで出たことが無いので、そのサイズへのフォールバックは存在しません。)
 - `active` は、`TipTextService::ActivateEx` の**成功した末尾**(実際の開閉・モードを書いた後)で 1、`Deactivate()` の(アンロード済みかの検査の直後)で 0 になります。`ActivateEx` が途中で失敗したときは 1 になりません。有効にする直前に 0 を書き、組成の項目と `diag_flags` の bit0 を落とします(前回の有効化の値を見せない)。
 - スレッドが終わるか DLL が外れるとビューとハンドルが閉じられ、**最後のハンドルが閉じるとマッピングは消えます**。
 
@@ -169,11 +188,11 @@ ZMK など Raw HID の仕組みが標準で無いファームについては、�
 ```text
 open  = OpenFileMappingW(FILE_MAP_READ, FALSE, "Local\mozc-readable-ime-" + tid)
 view  = MapViewOfFile(open, FILE_MAP_READ, 0, 0, 48)   # まず 48 で map し、version を読む
-if view.version >= 3: map し直す(version 3 は 80、version 4 は 112、version 5 以上は 160)   # 固定サイズで map すると小さいブロックが読めない
+if view.version >= 3: map し直す(version 3 は 80、version 4 は 112、version 5 は 160、version 6 以上は 272)   # 固定サイズで map すると小さいブロックが読めない
 loop (数回まで):
     seq1 = acquire_load(view.seq)
     if seq1 is odd: retry                  # 書き込み中
-    copy = volatile_read(view[0..size])     # size = 48(version 2)/ 80(version 3)/ 112(version 4)/ 160(version 5)。中身は 1 回だけ読む
+    copy = volatile_read(view[0..size])     # size = 48(version 2)/ 80(version 3)/ 112(version 4)/ 160(version 5)/ 272(version 6)。中身は 1 回だけ読む
     fence(acquire)
     seq2 = load(view.seq)
     if seq1 == seq2: accept copy; break     # 一致したときだけ採る
@@ -182,7 +201,7 @@ UnmapViewOfFile; CloseHandle                # 読むたびに閉じる(ハンド
 ```
 
 - **ハンドルを持ち続けない**: 読むたびに Open → Map → 読む → Unmap → Close します。持ち続けると、書き出し側のプロセスが終わった後も古いブロックが残ります。
-- **map サイズ**: 「サイズ 0(セクション全体)で map する」か、「48 で map して `version` を読み、`version == 4` なら 112、`version >= 5` なら 160、`version == 3` なら 80 で map し直す」のどちらかにしてください。固定サイズで map すると、小さいブロックの開閉・モードまで読めなくなります。**version 3 の読み手(80 バイトだけ map して読む)は、version 4 のブロックでも先頭 80 バイトの意味が同じなのでそのまま動きます**(`version` を `>= 3` で判定している限り。`== 3` で判定する読み手は version 4 を捨てます)。書き出し側が旧サイズのセクションを見つけたときの `version` は 3(80 バイト)または 2(48 バイト)です(3-2)。
+- **map サイズ**: 「サイズ 0(セクション全体)で map する」か、「48 で map して `version` を読み、`version == 4` なら 112、`version == 5` なら 160、`version >= 6` なら 272、`version == 3` なら 80 で map し直す」(`version >= 5` で 160 だけ読む読み手は、version 6 のブロックでも先頭 160 バイトの意味が同じなのでそのまま動きます)のどちらかにしてください。固定サイズで map すると、小さいブロックの開閉・モードまで読めなくなります。**version 3 の読み手(80 バイトだけ map して読む)は、version 4 のブロックでも先頭 80 バイトの意味が同じなのでそのまま動きます**(`version` を `>= 3` で判定している限り。`== 3` で判定する読み手は version 4 を捨てます)。書き出し側が旧サイズのセクションを見つけたときの `version` は 3(80 バイト)または 2(48 バイト)です(3-2)。
 - Rust では `read_volatile` と `fence(Ordering::Acquire)` が要ります。
 
 ### 4-2. 受け入れ条件(すべて満たしたときだけ「読めた」とする)
@@ -270,6 +289,15 @@ version 1 のブロックを読む場合は、`active` が無いので「いま�
 - 中身は3グループ、**状態を先、診断専用を後**に並ぶ: `prefer_kana_input`・`use_romaji_key_to_toggle_input_style`(オフセット112〜119、状態として扱い変化したら pulse します、2章参照)→ キーボードフォーカスの時刻4つ(120〜151、診断専用)→ `key_eaten_count`・`key_passed_count`(152〜159、診断専用)。
 - **経緯(2026-11-04 の統合)**: version 5 は一度もリリースされていません。この版の内容は、同日まで `readable` ブランチ上で短期間だけ別々の未リリース版として存在していました——(旧)version 5(144バイト、キーボードフォーカスの時刻のみ、2026-10-21 起案)・(旧)version 6(152バイト、キー数のみ、2026-11-01 起案)・(旧)version 7(160バイト、入力方式のみ、2026-11-04 起案、awase の BUG-106/ADR-287 由来)。どの版も GitHub Release には出ておらず(実際にリリースされた最後の版は version 4、`v3.35.6354-readable.1`)、保存すべき互換性が無かったため、最初のリリース前に1つの version 5 へ統合し、ついでに「状態(pulseする)を先、診断専用(pulseしない)を後」という読みやすい順に組み直しました(旧版では歴史的な追記順のまま、状態の `prefer_kana_input` 等が末尾に来ていた)。7章の変更履歴も、旧3版のエントリをこの1件にまとめています。
 
+## 6-5. version 5 から version 6 へ
+
+- 追記のみです(オフセット 160〜271、112 バイト)。0〜159 の意味は変わりません。`version` は 6、サイズは 272 です。
+- version 5 の読み手は、160 バイトで map して読み続ければ動きます(`version >= 5` で判定している場合)。
+- 動機(awase の ADR-298 段階 0、BUG-247): GJI × Edge で、Ctrl+無変換(`VK_IME_OFF`)を送っても IME が閉じないことがある。共有メモリは最新の状態だけを持つので、
+  「閉が TIP に届かなかった」「Mozc が閉じた後に誰かが開き直した」「Mozc は閉じたが compartment への書き込みが失敗した」を区別できなかった。
+  経路ごとの回数・最後の時刻・打鍵の通番と、書き込みの失敗の数で区別する。
+- version 5 は単独でリリースされていない(GitHub Release の最後は version 4)が、CI のビルドが 160 バイトのセクションを作っている可能性があるので、統合せずに version を上げた。
+
 ## 7. 変更履歴
 
 | 日付 | 内容 |
@@ -281,3 +309,4 @@ version 1 のブロックを読む場合は、`active` が無いので「いま�
 | 2026-10-19 | version 4(112 バイト)を追加: 診断用のカウンタ(`composition_start_count`・SUBMIT/REVERT の入口別・`edit_session_fail_count`)・`diag_flags`・`update_context_id`。実機の Windows Terminal で `phase=0` が数秒続く症状(1 打鍵ごとに確定される疑い)を調べるため。CI 確認前 |
 | 2026-10-21〜2026-11-04 | (統合により以下の 2026-11-04 の1件に置き換え)version 5(144バイト、フォーカス時刻)→ version 6(152バイト、キー数)→ version 7(160バイト、入力方式)の順に起案したが、いずれも未リリースのまま次の版に追い越された |
 | 2026-11-04 | **version 5(160 バイト)を追加・統合**: キーボードフォーカスの時刻(`key_sink_focus_tick_ms`・`key_sink_blur_tick_ms`・`thread_focus_tick_ms`・`first_key_tick_ms`、実機の Windows Terminal で「フォーカス変更直後の最初の打鍵が TIP に届かず素通りする」症状を調べるため)・`key_eaten_count`・`key_passed_count`(実機で、IME ON から 137ms 後の `da`〈Chrome〉の `d`/`a` のどちらが素通りしたかを `key_seq` では区別できなかったため)・`prefer_kana_input`・`use_romaji_key_to_toggle_input_style`(dragonflyg4 の実機〈Windows Terminal、Mozc Readable運用中〉で、awase が送った romaji "to" の瞬間だけ JIS かな配列として解釈され「ｶﾗ」に化る事例を確認——awase の BUG-106 追補7。従来の検知〈OS の `GetKeyState(VK_KANA)` ロックビット、ADR-118〉は Mozc 自身の入力方式そのものとは別軸だったため、`InputBehavior::prefer_kana_input`〈`VK_DBE_ROMAN`/`VK_DBE_NOROMAN` で反転しうる、システム/セッション全体のトグル〉を直接出す。詳細は awase の [ADR-287](https://github.com/cuzic/awase/blob/develop/docs/adr/287-mozc-input-style-signal.md))。この3グループは2026-10-21〜11-04の間、別々の未リリース版(旧5/6/7)として `readable` に短期間存在したが、どのGitHub Releaseにも出ていなかったため(実際にリリースされた最後の版は version 4、`v3.35.6354-readable.1`)、最初のリリース前に1つの version 5へ統合し、オフセット順を「状態(pulseする`prefer_kana_input`等)を先、診断専用(pulseしない時刻・カウンタ)を後」に組み直した(旧版は追記順のまま、状態項目が末尾に来ていた)。挙動は変えない(Publish する値を読むだけ、計算ロジックには触れていない)。Windows 向けのビルドと CI は実行中・結果はこの文書にまだ反映していない |
+| 2026-12-08 | **version 6(272 バイト)を追加**: `tsf_open` を変えた経路(Mozc の応答・compartment の外からの変更・フォーカス・有効化・TIP 自身の UI・再変換)ごとの回数・最後の `QueryPerformanceCounter`・打鍵の通番・向き、Mozc の応答の後の開閉の compartment への書き込みの失敗の数と HRESULT。awase の ADR-298 段階 0(BUG-247)。6-5 |
