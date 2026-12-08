@@ -465,20 +465,20 @@ def main():
     pump(1.0)
     print(f"probe: info back in the plain EDIT: sfm={p.st()['sfm']}", flush=True)
 
-    # ---- version 6: the open/close changes are counted by path. F2 (on) and Kanji (off) go through the Mozc server
-    # (path 0): each changes tsf_open once, so open_change_count[0] moves by exactly 1 and the last direction follows.
+    # ---- version 6: the open/close changes are counted by path. The Kanji key is the OS's IME hotkey: Windows writes the
+    # open/close compartment itself and the TIP's key sink never sees the key (key_seq does not move), so it is one change by
+    # the compartment path (1). Observed in run 47963200048. VK_IME_OFF below goes through the Mozc server (path 0).
     s_on = p.wait(lambda s: s["eo"] == 1, 8)
-    c0 = s_on["oc_count"][0] if s_on and "oc_count" in s_on else None
     s, d = p.press(VK_KANJI)  # toggle off (the MS-IME keymap: Kanji = on/off)
     s = p.wait(lambda s: s["eo"] == 0, 8)
     pump(0.2)
     s = p.st()
-    ok6 = (c0 is not None and s is not None and "oc_count" in s and i32(s["oc_count"][0] - c0) == 1
-           and (s["oc_last_open"] & 1) == 0 and s["oc_qpc"][0] != 0)
-    result("HARD", "version 6: the Kanji key closing the IME is one change by the Mozc server path (count +1, last=close)",
-           ok6, fmt_open(s))
-    result("SOFT", "version 6: the server path recorded the key_seq of the Kanji key",
-           s is not None and "oc_key_seq" in s and s["oc_key_seq"][0] == s["key_seq"], fmt_open(s))
+    dk = open_delta(s_on, s)
+    print(f"probe: info version 6 Kanji key off: open_change_delta={dk}", flush=True)
+    result("HARD", "version 6: the Kanji key closing the IME is exactly one counted change, and the IME is closed",
+           s is not None and s["eo"] == 0 and sum(dk.values()) == 1, f"{dk} {fmt_open(s)}")
+    result("SOFT", "version 6: the Kanji key is one change by the compartment path (the OS hotkey, not the Mozc server)",
+           dk == {"compartment": 1} and (s["oc_last_open"] >> 1 & 1) == 0 and s["oc_qpc"][1] != 0, fmt_open(s))
     result("HARD", "version 6: no compartment write failed", s is not None and s.get("set_open_fail", 1) == 0, fmt_open(s))
     # Observation (BUG-247 shape): VK_IME_ON, start a composition, then VK_IME_OFF. Which path closed it, if any?
     p.press(VK_IME_ON)
@@ -495,8 +495,10 @@ def main():
           f"phase_after={after['phase'] if after else None} "
           f"open_change_delta={open_delta(before, after)} key_seq_delta={i32(after['key_seq'] - before['key_seq']) if after else None} "
           f"submit_terminated_delta={i32(after['sub_term'] - before['sub_term']) if after else None} {fmt_open(after)}", flush=True)
-    result("SOFT", "version 6: VK_IME_OFF during a composition closes the IME through one path",
-           after is not None and after["to"] == 0 and sum(open_delta(before, after).values()) == 1, open_delta(before, after))
+    result("SOFT", "version 6: VK_IME_OFF during a composition closes the IME through the Mozc server path only",
+           after is not None and after["to"] == 0 and open_delta(before, after) == {"server": 1}, open_delta(before, after))
+    result("SOFT", "version 6: the server path recorded the key_seq of VK_IME_OFF",
+           after is not None and "oc_key_seq" in after and after["oc_key_seq"][0] == after["key_seq"], fmt_open(after))
     # The rest expects the IME closed (it was by Kanji above); make it so whatever VK_IME_OFF did.
     if after is None or after["eo"] != 0:
         p.press(VK_KANJI)

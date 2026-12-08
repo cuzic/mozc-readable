@@ -124,8 +124,8 @@ ZMK など Raw HID の仕組みが標準で無いファームについては、�
 
 | i | 経路 | 入口 |
 | --- | --- | --- |
-| 0 | Mozc の応答 | `TipInputModeManager::OnReceiveCommand`(VK_IME_OFF・漢字キーなどを Mozc が処理した結果) |
-| 1 | compartment の外からの変更 | `OnChangeOpenClose`(OS・ctfmon・アプリ・他の TIP が開閉の compartment を書いた) |
+| 0 | Mozc の応答 | `TipInputModeManager::OnReceiveCommand`(`VK_IME_ON`/`VK_IME_OFF` など、TIP のキーシンクに届いたキーを Mozc が処理した結果) |
+| 1 | compartment の外からの変更 | `OnChangeOpenClose`(OS・ctfmon・アプリ・他の TIP が開閉の compartment を書いた。**漢字キー〈`VK_KANJI`〉は OS の IME のホットキーなのでここ**: キーシンクに届かず `key_seq` も増えない。CI run 47963200048 で確認) |
 | 2 | フォーカス時の読み直し | `OnSetFocus` |
 | 3 | 有効化 | `OnInitialize`(`ActivateEx`) |
 | 4 | TIP 自身の UI | 言語バーの項目のクリックが compartment を書いた(書く間スレッドに印を立て、経路 1 から外す。compartment の通知が書き込みと同期で来る前提) |
