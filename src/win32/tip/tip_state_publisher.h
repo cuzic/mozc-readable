@@ -52,7 +52,7 @@ namespace win32 {
 namespace tsf {
 
 inline constexpr uint32_t kTipSharedStateMagic = 0x5A52444D;  // 'MDRZ'
-inline constexpr uint32_t kTipSharedStateVersion = 6;
+inline constexpr uint32_t kTipSharedStateVersion = 8;
 // Size of the version 2 layout. A block of this size left by an older DLL is
 // still written (version 2, first 48 bytes only).
 inline constexpr size_t kTipSharedStateV2Size = 48;
@@ -68,7 +68,7 @@ inline constexpr size_t kTipSharedStateV4Size = 112;
 // still written (version 5, first 160 bytes only).
 inline constexpr size_t kTipSharedStateV5Size = 160;
 
-// Version 6: what changed `tsf_open` (the open/close state visible to TSF),
+// Version 8: what changed `tsf_open` (the open/close state visible to TSF),
 // one slot per path. Counted only when the TSF open/close state actually
 // changed, never per call (awase ADR-298 stage 0).
 enum class TipOpenCloseCause : uint32_t {
@@ -115,16 +115,44 @@ inline constexpr size_t kTipOpenCloseCauseCount = 6;
 // - `key_eaten_count`/`key_passed_count` (offsets 152..159, diagnostics-only,
 //   never pulsed): key-downs the key sink ate vs. passed to the app.
 //
-// Version 6 (offsets 160..271, 112 bytes appended; offsets 0..159 unchanged):
-// diagnostics-only, written together with the state they explain (never pulsed
-// on their own; a change of `tsf_open` itself pulses as before):
-// - `open_change_qpc[i]` (160..207): QueryPerformanceCounter() of the last
+// Version 8 (offsets 160..287, 128 bytes appended; offsets 0..159 unchanged).
+// Merges two experiments that each called themselves "version 6" with
+// different layouts (direct actuation at 160..175 = 176 bytes, and the
+// open/close-change diagnostics at 160..271 = 272 bytes). Version 8 keeps the
+// direct-actuation fields where awase's reader already expects them and moves
+// the open/close-change diagnostics after them. Neither "version 6" was ever
+// released.
+//
+// 160..175: a direct-actuation request/ack channel (EXPERIMENTAL -- not
+// released, see awase's exp/direct-actuation-channel), so a caller (awase) can
+// ask this TIP to turn the IME on/off without synthesizing a keystroke and
+// inferring success by polling. The request itself travels over a registered
+// window message (see tip_text_service.cc, kDirectActuationMessageName), not
+// through this shared memory; this struct only carries the *result* of the
+// last request this thread processed, the same way `server_ready` already
+// reports the outcome of a key-triggered server round trip:
+// - `last_cmd_nonce`/`last_cmd_result` (state, pulses): the nonce the caller
+//   passed in the request's WPARAM, and what happened to it (see
+//   TipDirectActuationResult). 0/kNone until the first request is processed.
+//   Written (and the change event pulsed) from the window-message handler,
+//   after the normal key-triggered Publish() for any state change the
+//   request itself caused has already happened -- so a reader that is
+//   waiting for `last_cmd_nonce == <the nonce it sent>` always also sees the
+//   up-to-date effective_open/tsf_open by the time it wakes.
+// - `cmd_window_handle` (diagnostics-only, never pulsed): the HWND of this
+//   thread's direct-actuation window, so the caller does not need to
+//   enumerate windows to find it. 0 before the window exists (not yet
+//   activated) or if window creation failed.
+//
+// 176..287: diagnostics-only, written together with the state they explain
+// (never pulsed on their own; a change of `tsf_open` itself pulses as before):
+// - `open_change_qpc[i]` (176..223): QueryPerformanceCounter() of the last
 //   change of `tsf_open` by path i (TipOpenCloseCause), 0 = never.
-// - `open_change_count[i]` (208..231): how many times path i changed `tsf_open`.
-// - `open_change_key_seq[i]` (232..255): key_seq of the key that produced the
+// - `open_change_count[i]` (224..247): how many times path i changed `tsf_open`.
+// - `open_change_key_seq[i]` (248..271): key_seq of the key that produced the
 //   last change by path i (for kServer: the key whose server response it was).
-// - `open_change_last_open` (256): bit i = the last change by path i opened.
-// - `set_open_fail_count` (260), `set_open_last_hresult` (264): failures of
+// - `open_change_last_open` (272): bit i = the last change by path i opened.
+// - `set_open_fail_count` (276), `set_open_last_hresult` (280): failures of
 //   writing the open/close compartment after a server response changed it.
 // See readable/docs/shared-memory.md for the meaning of each field.
 struct TipSharedState {
@@ -166,25 +194,35 @@ struct TipSharedState {
   uint64_t first_key_tick_ms;        // the first key-down counted after key_sink_focus_tick_ms (0 until one arrives)
   uint32_t key_eaten_count;          // key-downs counted in key_seq that the key sink ate (eaten = TRUE)
   uint32_t key_passed_count;         // key-downs counted in key_seq that the key sink did not eat (passed to the app)
-  // ---- version 6 (diagnostics-only, see the comment above) ----
+  // ---- version 8: direct actuation (EXPERIMENTAL, unreleased) ----
+  uint32_t last_cmd_nonce;    // nonce of the last direct-actuation request this thread processed (0 = none yet)
+  uint32_t last_cmd_result;   // TipDirectActuationResult for last_cmd_nonce
+  uint64_t cmd_window_handle; // HWND (as uint64_t) of this thread's direct-actuation window, 0 if none
+  // ---- version 8: open/close-change diagnostics (diagnostics-only, see the comment above) ----
   uint64_t open_change_qpc[kTipOpenCloseCauseCount];      // QueryPerformanceCounter() of the last change by path i
   uint32_t open_change_count[kTipOpenCloseCauseCount];    // changes of tsf_open by path i
   uint32_t open_change_key_seq[kTipOpenCloseCauseCount];  // key_seq of the key behind the last change by path i
   uint32_t open_change_last_open;  // bit i: the last change by path i opened
   uint32_t set_open_fail_count;    // writing the open/close compartment after a server response failed
   uint32_t set_open_last_hresult;  // HRESULT of the last such failure
-  uint32_t reserved_v6;            // 0
+  uint32_t reserved_v8;            // 0
 };
-static_assert(sizeof(TipSharedState) == 272, "TipSharedState layout changed");
-static_assert(offsetof(TipSharedState, open_change_qpc) == kTipSharedStateV5Size,
+static_assert(sizeof(TipSharedState) == 288, "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, last_cmd_nonce) == kTipSharedStateV5Size,
               "TipSharedState layout changed");
-static_assert(offsetof(TipSharedState, open_change_count) == 208,
+static_assert(offsetof(TipSharedState, last_cmd_result) == 164,
               "TipSharedState layout changed");
-static_assert(offsetof(TipSharedState, open_change_key_seq) == 232,
+static_assert(offsetof(TipSharedState, cmd_window_handle) == 168,
               "TipSharedState layout changed");
-static_assert(offsetof(TipSharedState, open_change_last_open) == 256,
+static_assert(offsetof(TipSharedState, open_change_qpc) == 176,
               "TipSharedState layout changed");
-static_assert(offsetof(TipSharedState, set_open_last_hresult) == 264,
+static_assert(offsetof(TipSharedState, open_change_count) == 224,
+              "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, open_change_key_seq) == 248,
+              "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, open_change_last_open) == 272,
+              "TipSharedState layout changed");
+static_assert(offsetof(TipSharedState, set_open_last_hresult) == 280,
               "TipSharedState layout changed");
 static_assert(offsetof(TipSharedState, prefer_kana_input) == kTipSharedStateV4Size,
               "TipSharedState layout changed");
@@ -228,6 +266,16 @@ enum class TipSubmitCause {
   kTerminated,  // ITfCompositionSink::OnCompositionTerminated
   kRevert,      // OnEndEdit: the composition range became empty
   kOther,       // a candidate window / indicator UI element
+};
+
+// The outcome of one direct-actuation request (version 8, EXPERIMENTAL). Numeric
+// values are part of the wire contract with awase and must not be renumbered.
+enum class TipDirectActuationResult : uint32_t {
+  kNone = 0,               // no request processed yet since Activate
+  kApplied = 1,            // SendCommand succeeded and the edit session ran
+  kNoFocusedContext = 2,   // this thread has no focused ITfContext right now
+  kSendCommandFailed = 3,  // the mozc session client rejected the command
+  kReservedBitsSet = 4,    // the request's reserved LPARAM bits were nonzero
 };
 
 class TipStatePublisher {
@@ -313,18 +361,18 @@ class TipStatePublisher {
   // when either value changes; pulses the change event.
   static void SetInputStyle(bool prefer_kana_input, bool toggle_enabled);
 
-  // Version 6: `tsf_open` changed to `open` by `cause`. Call it only when the
+  // Version 8: `tsf_open` changed to `open` by `cause`. Call it only when the
   // TSF open/close state actually changed. `key_seq` is the key behind the
   // change when it is known (a server response); otherwise the current key_seq
   // is used. Does not write by itself: the Publish() that follows (the state
   // change) writes it together with `tsf_open`.
   static void NoteOpenCloseChange(TipOpenCloseCause cause, bool open,
                                   std::optional<uint32_t> key_seq);
-  // Version 6: writing the open/close compartment after a server response
+  // Version 8: writing the open/close compartment after a server response
   // failed with `hresult`.
   static void NoteSetOpenFailure(uint32_t hresult);
 
-  // Version 6: while one of these is alive on a thread, a compartment change
+  // Version 8: while one of these is alive on a thread, a compartment change
   // seen by OnChangeOpenClose is the TIP's own UI writing it (kTipUi), not an
   // external one. Assumes the compartment sink is called synchronously from
   // the write.
@@ -337,6 +385,20 @@ class TipStatePublisher {
         delete;
   };
   static bool InTipUiOpenCloseWrite();
+
+  // Version 8 (EXPERIMENTAL): the HWND (as uint64_t; the caller casts to/from
+  // HWND) of this thread's direct-actuation window. Pass 0 when the window is
+  // destroyed (Deactivate) or could not be created. Diagnostics-only, never
+  // pulses: a reader that wants the window handle already has to read the
+  // block anyway to get thread_id/process_id to send to it.
+  static void PublishCommandWindow(uint64_t window_handle);
+
+  // Version 8 (EXPERIMENTAL): records the outcome of the direct-actuation
+  // request `nonce`. Called from the window-message handler after any
+  // resulting Publish() from the normal key-triggered path has already run,
+  // so a reader that wakes on `last_cmd_nonce == nonce` also sees the
+  // up-to-date effective_open/tsf_open. Always pulses (state field).
+  static void SetLastCommandResult(uint32_t nonce, TipDirectActuationResult result);
 };
 
 }  // namespace tsf

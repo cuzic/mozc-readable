@@ -421,7 +421,7 @@ HRESULT UpdatePrivateContext(TipTextService* text_service, ITfContext* context,
           status.activated(), status.comeback_mode(), status.mode(), key_seq);
   if ((action_set & TipInputModeManager::kNotifySystemOpenClose) ==
       TipInputModeManager::kNotifySystemOpenClose) {
-    // mozc-readable (version 6): tsf_open was already published by
+    // mozc-readable (version 8): tsf_open was already published by
     // OnReceiveCommand; a failed write leaves the compartment as it was.
     if (const HResult hr = TipStatus::SetIMEOpenWithResult(
             text_service->GetThreadManager(), text_service->GetClientID(),

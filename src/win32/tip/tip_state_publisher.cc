@@ -95,7 +95,12 @@ struct Snapshot {
   uint64_t first_key_tick_ms = 0;
   uint32_t key_eaten_count = 0;
   uint32_t key_passed_count = 0;
-  // Version 6: diagnostics-only (never part of SameState: they do not pulse).
+  // Version 8 (EXPERIMENTAL): state (part of SameState, pulses).
+  uint32_t last_cmd_nonce = 0;
+  uint32_t last_cmd_result = 0;
+  // Version 8 (EXPERIMENTAL): diagnostics-only (never part of SameState: does not pulse).
+  uint64_t cmd_window_handle = 0;
+  // Version 8: diagnostics-only (never part of SameState: they do not pulse).
   uint64_t open_change_qpc[kTipOpenCloseCauseCount] = {};
   uint32_t open_change_count[kTipOpenCloseCauseCount] = {};
   uint32_t open_change_key_seq[kTipOpenCloseCauseCount] = {};
@@ -121,7 +126,8 @@ struct Snapshot {
            thread_focus_tick_ms == o.thread_focus_tick_ms &&
            first_key_tick_ms == o.first_key_tick_ms &&
            key_eaten_count == o.key_eaten_count &&
-           key_passed_count == o.key_passed_count && SameOpenChanges(o);
+           key_passed_count == o.key_passed_count &&
+           cmd_window_handle == o.cmd_window_handle && SameOpenChanges(o);
   }
   bool SameOpenChanges(const Snapshot& o) const {
     for (size_t i = 0; i < kTipOpenCloseCauseCount; ++i) {
@@ -140,7 +146,9 @@ struct Snapshot {
   // are written without waking the waiters (ADR-267 D6). prefer_kana_input and
   // use_romaji_key_to_toggle_input_style (version 5) are treated as state (like
   // effective_mode): a flip is exactly the event ADR-287 (awase) wants
-  // observers to wake up for.
+  // observers to wake up for. last_cmd_nonce/last_cmd_result (version 8,
+  // EXPERIMENTAL) are the completion signal a direct-actuation caller is
+  // waiting on, so they pulse too.
   bool SameState(const Snapshot& o) const {
     return effective_open == o.effective_open &&
            effective_mode == o.effective_mode && tsf_open == o.tsf_open &&
@@ -150,7 +158,9 @@ struct Snapshot {
            server_ready == o.server_ready &&
            prefer_kana_input == o.prefer_kana_input &&
            use_romaji_key_to_toggle_input_style ==
-               o.use_romaji_key_to_toggle_input_style;
+               o.use_romaji_key_to_toggle_input_style &&
+           last_cmd_nonce == o.last_cmd_nonce &&
+           last_cmd_result == o.last_cmd_result;
   }
 };
 
@@ -230,7 +240,11 @@ class ThreadSlot {
       s->key_passed_count = pending_.key_passed_count;
     }
     if (size_ >= sizeof(TipSharedState)) {
-      // Likewise a 160 byte (version 5) block is never touched beyond its end.
+      // Version 8: likewise a 160 byte (version 5) block is never touched
+      // beyond its end.
+      s->last_cmd_nonce = pending_.last_cmd_nonce;
+      s->last_cmd_result = pending_.last_cmd_result;
+      s->cmd_window_handle = pending_.cmd_window_handle;
       for (size_t i = 0; i < kTipOpenCloseCauseCount; ++i) {
         s->open_change_qpc[i] = pending_.open_change_qpc[i];
         s->open_change_count[i] = pending_.open_change_count[i];
@@ -271,8 +285,11 @@ class ThreadSlot {
       // actually-released layout), the version 3 size (80), or the version 2
       // size (48). (Versions "5/6/7" were never released at an intermediate
       // size before being consolidated into this single version 5, so there
-      // is no such fallback size to try.) Write that version into it
-      // (ADR-267 D9).
+      // is no such fallback size to try. Likewise the two unreleased
+      // "version 6" experiments -- 176 and 272 bytes -- are not tried: a
+      // section of either size falls back to the version 5 size below and is
+      // written as version 5, never as an ambiguous "version 6".) Write that
+      // version into it (ADR-267 D9).
       size_ = kTipSharedStateV5Size;
       view = ::MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, size_);
       if (view == nullptr) {
@@ -314,7 +331,7 @@ class ThreadSlot {
 
   HANDLE mapping_ = nullptr;
   TipSharedState* state_ = nullptr;
-  size_t size_ = 0;  // mapped (and writable) size: 272, or 160 / 112 / 80 / 48 for an old block
+  size_t size_ = 0;  // mapped (and writable) size: 288, or 160 / 112 / 80 / 48 for an old block
   bool tried_ = false;
   bool published_ = false;
   Snapshot pending_;
@@ -593,6 +610,26 @@ void TipStatePublisher::SetInputStyle(bool prefer_kana_input,
   p.prefer_kana_input = prefer_kana_input ? 1 : 0;
   p.use_romaji_key_to_toggle_input_style = toggle_enabled ? 1 : 0;
   if (slot.published() && slot.Flush().pulse) Pulse();
+}
+
+void TipStatePublisher::PublishCommandWindow(uint64_t window_handle) {
+  ThreadSlot& slot = CurrentSlot();
+  slot.pending().cmd_window_handle = window_handle;
+  // Diagnostics-only: written even before the first Publish() (like the
+  // version 4/5 diagnostics), never pulses on its own.
+  if (slot.published()) slot.Flush();
+}
+
+void TipStatePublisher::SetLastCommandResult(uint32_t nonce,
+                                             TipDirectActuationResult result) {
+  ThreadSlot& slot = CurrentSlot();
+  Snapshot& p = slot.pending();
+  p.last_cmd_nonce = nonce;
+  p.last_cmd_result = static_cast<uint32_t>(result);
+  // Called after any Publish() the request itself triggered (via the normal
+  // key-output path), so this Flush() carries both the new nonce/result and
+  // the already-updated effective_open/tsf_open in the same write.
+  if (slot.Flush().pulse) Pulse();
 }
 
 }  // namespace tsf
