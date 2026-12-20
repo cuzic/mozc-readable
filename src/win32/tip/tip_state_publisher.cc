@@ -615,8 +615,8 @@ void TipStatePublisher::SetInputStyle(bool prefer_kana_input,
 void TipStatePublisher::PublishCommandWindow(uint64_t window_handle) {
   ThreadSlot& slot = CurrentSlot();
   slot.pending().cmd_window_handle = window_handle;
-  // Diagnostics-only: written even before the first Publish() (like the
-  // version 4/5 diagnostics), never pulses on its own.
+  // Diagnostics-only, never pulses on its own. Before the first Publish() the
+  // handle waits in `pending_` and goes out with that first write.
   if (slot.published()) slot.Flush();
 }
 

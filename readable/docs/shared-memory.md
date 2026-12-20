@@ -78,7 +78,7 @@ ZMK など Raw HID の仕組みが標準で無いファームについては、�
 | オフセット | 型 | 名前 | 意味 |
 | --- | --- | --- | --- |
 | 0 | u32 | `magic` | `0x5A52444D`(メモリ上のバイト列は `4D 44 52 5A`、ASCII の `MDRZ`) |
-| 4 | u32 | `version` | 現行は `6`。旧サイズの共有メモリが残っているときの書き出し側は `5`(160 バイト)・`4`(112 バイト)・`3`(80 バイト)または `2`(48 バイト)(3-2)。version 1 は古いビルド(6 章) |
+| 4 | u32 | `version` | 現行は `8`。旧サイズの共有メモリが残っているときの書き出し側は `5`(160 バイト)・`4`(112 バイト)・`3`(80 バイト)または `2`(48 バイト)(3-2)。version 1 は古いビルド(6 章) |
 | 8 | u32 | `seq` | seqlock の番号。**書き込み中は奇数** |
 | 12 | u32 | `effective_open` | 0/1。Mozc のセッションから見た IME の開閉(入力スコープによる上書き後) |
 | 16 | u32 | `effective_mode` | `commands::CompositionMode`(Mozc のセッション) |
@@ -121,7 +121,7 @@ ZMK など Raw HID の仕組みが標準で無いファームについては、�
 | 272 | u32 | `open_change_last_open` | bit i = 経路 i の最後の変化が開(1)か閉(0)か |
 | 276 | u32 | `set_open_fail_count` | 経路 0 で `tsf_open` を変えた後の、開閉の compartment への書き込み(`TipStatus::SetIMEOpen`)が失敗した回数。共有メモリの `tsf_open` は書き込みの前に出るので、失敗すると compartment と食い違う(次のフォーカスで経路 2 が compartment の値に戻す) |
 | 280 | u32 | `set_open_last_hresult` | その最後の失敗の HRESULT |
-| 284 | u32 | `reserved_v7` | 0 |
+| 284 | u32 | `reserved_v8` | 0 |
 
 経路(`open_change_*` の添字 i、`TipOpenCloseCause`):
 
@@ -174,14 +174,14 @@ ZMK など Raw HID の仕組みが標準で無いファームについては、�
 ### 3-1. 書く判定と pulse する判定は別
 
 - **書くかどうか**は、公開する全項目(`key_seq` を含む)の比較です。どれかが変わったときだけ書き、変化が無ければ `seq` も進めません(フォーカス移動やクリックのたびに呼ばれるが、ほとんどは無変更のため)。
-- **通知イベントを pulse するかどうか**は、状態の項目(`active`・`effective_*`・`tsf_*`・`phase`・`candidate_category`・`scope_forced_mode`・`server_ready`・version 5 の `prefer_kana_input`・`use_romaji_key_to_toggle_input_style`)の変化だけです。`preedit_utf16_len`・`preedit_cursor`・`key_seq`・`composition_key_seq` と、version 4 の項目(80〜111)・version 5 のフォーカス時刻とキー数(120〜159)・version 6 の項目(160〜271)だけが変わったときは書きますが pulse しません(打鍵のたびに起こされるのを避けるため)。これらは、状態の変化で起きたときに読み直すか、自分の打鍵の後に読んでください。最初の書き込みは常に pulse します。
+- **通知イベントを pulse するかどうか**は、状態の項目(`active`・`effective_*`・`tsf_*`・`phase`・`candidate_category`・`scope_forced_mode`・`server_ready`・version 5 の `prefer_kana_input`・`use_romaji_key_to_toggle_input_style`)の変化だけです。`preedit_utf16_len`・`preedit_cursor`・`key_seq`・`composition_key_seq` と、version 4 の項目(80〜111)・version 5 のフォーカス時刻とキー数(120〜159)・version 8 の open-change と compartment 書き込み失敗の項目と `cmd_window_handle`(168〜287)だけが変わったときは書きますが pulse しません(打鍵のたびに起こされるのを避けるため)。これらは、状態の変化で起きたときに読み直すか、自分の打鍵の後に読んでください。最初の書き込みは常に pulse します。
 - したがって **`update_tick_ms` は「最後に書いた時刻」であり、生存の印ではありません**。
 - 書き込みの手順: `seq` を +1(奇数)→ 項目と `update_tick_ms` を書く → `seq` を +1(偶数)。どちらの +1 も全バリア(`InterlockedIncrement`)。
 - 組成の項目(`phase`・`candidate_category`・`preedit_*`・`composition_key_seq`)は、TIP が UI を更新する地点(`TipUiHandler::Update`、編集セッションの末尾)で書きます。`key_seq` は打鍵の入口で、`scope_forced_mode` は入力モードの更新(フォーカス移動・入力スコープの変化)で書きます。
 
 ### 3-2. 旧サイズの共有メモリが残っているとき
 
-長寿命のプロセスは旧 DLL のまま 48・80・112・160 バイトのセクションを作り続けるので、新旧が同時に存在します。同名のセクションが旧サイズで残っていて 272 バイトで map できないとき、書き出し側はまず 160 バイトで map し直して **`version = 5` として最初の 160 バイトだけ**を書き、160 バイトでも map できなければ 112 バイトで map し直して **`version = 4` として最初の 112 バイトだけ**を書き、112 バイトでも map できなければ 80 バイトで map し直して **`version = 3` として最初の 80 バイトだけ**を書き、80 バイトでも map できなければ **`version = 2` として最初の 48 バイトだけ**を書きます(どちらもそれ以降には触れない)。version 4 の項目(または version 3 の項目)は出しません。(version 5 は 144 バイト・152 バイトという中間サイズで出たことが無いので、そのサイズへのフォールバックは存在しません。)
+長寿命のプロセスは旧 DLL のまま 48・80・112・160 バイトのセクションを作り続けるので、新旧が同時に存在します。同名のセクションが旧サイズで残っていて 288 バイトで map できないとき、書き出し側はまず 160 バイトで map し直して **`version = 5` として最初の 160 バイトだけ**を書き、160 バイトでも map できなければ 112 バイトで map し直して **`version = 4` として最初の 112 バイトだけ**を書き、112 バイトでも map できなければ 80 バイトで map し直して **`version = 3` として最初の 80 バイトだけ**を書き、80 バイトでも map できなければ **`version = 2` として最初の 48 バイトだけ**を書きます(どちらもそれ以降には触れない)。version 4 の項目(または version 3 の項目)は出しません。(version 5 は 144 バイト・152 バイトという中間サイズで出たことが無いので、そのサイズへのフォールバックは存在しません。)
 - `active` は、`TipTextService::ActivateEx` の**成功した末尾**(実際の開閉・モードを書いた後)で 1、`Deactivate()` の(アンロード済みかの検査の直後)で 0 になります。`ActivateEx` が途中で失敗したときは 1 になりません。有効にする直前に 0 を書き、組成の項目と `diag_flags` の bit0 を落とします(前回の有効化の値を見せない)。
 - スレッドが終わるか DLL が外れるとビューとハンドルが閉じられ、**最後のハンドルが閉じるとマッピングは消えます**。
 
