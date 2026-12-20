@@ -653,6 +653,7 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         ":tip_compartment_util",
+        "//base/win32:hresult",
         "@com_microsoft_wil//:wil",
     ],
 )

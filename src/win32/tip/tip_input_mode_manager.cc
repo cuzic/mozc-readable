@@ -195,7 +195,8 @@ TipInputModeManager::Action TipInputModeManager::OnMoveFocusedWindow() {
 
 TipInputModeManager::NotifyActionSet TipInputModeManager::OnReceiveCommand(
     bool mozc_open_close_mode, commands::CompositionMode mozc_logical_mode,
-    commands::CompositionMode mozc_visible_mode) {
+    commands::CompositionMode mozc_visible_mode,
+    std::optional<uint32_t> key_seq) {
   const PublishOnExit publish_on_exit(this);
   const StatePair prev_tsf_state = tsf_state_;
 
@@ -207,6 +208,8 @@ TipInputModeManager::NotifyActionSet TipInputModeManager::OnReceiveCommand(
   NotifyActionSet action_set = kNotifyNothing;
   if (prev_tsf_state.open_close != tsf_state_.open_close) {
     action_set |= kNotifySystemOpenClose;
+    TipStatePublisher::NoteOpenCloseChange(TipOpenCloseCause::kServer,
+                                           tsf_state_.open_close, key_seq);
   }
   if (prev_tsf_state.conversion_mode != tsf_state_.conversion_mode) {
     action_set |= kNotifySystemConversionMode;
@@ -220,6 +223,11 @@ TipInputModeManager::NotifyActionSet TipInputModeManager::OnReceiveCommand(
 void TipInputModeManager::OnInitialize(bool system_open_close_mode,
                                        DWORD system_conversion_mode) {
   const PublishOnExit publish_on_exit(this);
+  if (tsf_state_.open_close != system_open_close_mode) {
+    TipStatePublisher::NoteOpenCloseChange(TipOpenCloseCause::kInitialize,
+                                           system_open_close_mode,
+                                           std::nullopt);
+  }
   mozc_state_.open_close = system_open_close_mode;
   tsf_state_.open_close = system_open_close_mode;
   if (use_global_mode_) {
@@ -239,6 +247,11 @@ TipInputModeManager::Action TipInputModeManager::OnSetFocus(
   const StatePair prev_effective = mozc_state_;
 
   indicator_visibility_tracker_.OnMoveFocusedWindow();
+  if (tsf_state_.open_close != system_open_close_mode) {
+    TipStatePublisher::NoteOpenCloseChange(TipOpenCloseCause::kFocus,
+                                           system_open_close_mode,
+                                           std::nullopt);
+  }
 
   std::vector<InputScope> new_input_scopes(input_scopes.begin(),
                                            input_scopes.end());
@@ -263,10 +276,21 @@ TipInputModeManager::Action TipInputModeManager::OnSetFocus(
 }
 
 TipInputModeManager::Action TipInputModeManager::OnChangeOpenClose(
-    bool new_open_close_mode) {
+    bool new_open_close_mode, TipOpenCloseCause cause) {
   const PublishOnExit publish_on_exit(this);
   const bool prev_open = mozc_state_.open_close;  // effective on/off
 
+  // mozc-readable: count by the TSF state (not the effective one). The
+  // notification that follows the TIP's own write after a server response
+  // finds tsf_state_ already equal, so it is not counted twice.
+  if (tsf_state_.open_close != new_open_close_mode) {
+    if (cause == TipOpenCloseCause::kCompartment &&
+        TipStatePublisher::InTipUiOpenCloseWrite()) {
+      cause = TipOpenCloseCause::kTipUi;
+    }
+    TipStatePublisher::NoteOpenCloseChange(cause, new_open_close_mode,
+                                           std::nullopt);
+  }
   tsf_state_.open_close = new_open_close_mode;
   if (prev_open != new_open_close_mode) {
     mozc_state_.open_close = new_open_close_mode;
