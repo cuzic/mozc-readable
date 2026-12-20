@@ -198,7 +198,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./readable/ci/upgrade.ps1 -NewMsi "${{ github.workspace }}\msi\Mozc64.msi" -OldTag v3.34.6239-readable.2
+        run: ./readable/ci/upgrade.ps1 -NewMsi "${{ github.workspace }}\msi\Mozc64.msi" -OldTag v3.35.6354-readable.1
 
       - name: Upload logs
         if: always()

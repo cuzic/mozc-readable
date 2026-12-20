@@ -45,8 +45,8 @@ BUILD = BUILD_OSS
 # 10 for every release. build_tools/mozc_version.py (patched) passes it through on
 # the dev channel, the Windows build replaces the last digit with 0, and the
 # hundreds digit must stay 1 (IsDevChannel), so the usable values are 100, 110, ... 190.
-#   v3.34.6239-readable.1/.2: 100, v3.35.6354-readable.1: 110, then 120, ...
-REVISION = 110
+#   v3.34.6239-readable.1/.2: 100, v3.35.6354-readable.1: 110, v3.35.6354-readable.2: 120, then 130, ...
+REVISION = 120
 
 # LINT.IfChange
 DEFAULT_BUILD_LABEL_MACOS = "%d.%d.%d.%d" % (MAJOR, MINOR, BUILD, REVISION + 1)
